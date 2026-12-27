@@ -617,6 +617,92 @@ void DrawDispCollPlane( CBaseTrace *pTrace )
 }
 #endif
 
+#if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
+ConVar sv_ezabh( "sv_ezabh", "1", FCVAR_REPLICATED, "Easy ABH: hold jump to hop, builds speed in the direction of travel." );
+ConVar sv_ezabh_max( "sv_ezabh_max", "1200", FCVAR_REPLICATED, "Easy ABH top speed.", true, 320.0f, true, 3500.0f );
+ConVar sv_ezabh_gain( "sv_ezabh_gain", "1.0", FCVAR_REPLICATED, "Easy ABH acceleration per hop. 1 matches normal ABH.", true, 0.0f, true, 4.0f );
+ConVar sv_ezabh_turn( "sv_ezabh_turn", "270", FCVAR_REPLICATED, "Easy ABH air steering in degrees per second.", true, 0.0f, true, 1440.0f );
+
+static bool EzAbhActive()
+{
+	return sv_ezabh.GetBool() && gpGlobals->maxClients == 1;
+}
+
+static Vector EzAbhWishDir( const QAngle &viewAngles, float flForward, float flSide )
+{
+	Vector vecForward, vecRight;
+	AngleVectors( viewAngles, &vecForward, &vecRight, NULL );
+	vecForward.z = 0.0f;
+	vecRight.z = 0.0f;
+	VectorNormalize( vecForward );
+	VectorNormalize( vecRight );
+	Vector vecWish = vecForward * flForward + vecRight * flSide;
+	vecWish.z = 0.0f;
+	VectorNormalize( vecWish );
+	return vecWish;
+}
+
+static void EzAbhBoost( Vector &vecVelocity, const Vector &vecWish, float flGain, float flMax )
+{
+	const float flAbhThreshold = 209.0f;
+	const float flStartSpeed = 320.0f;
+	const float flStartBoost = 95.0f;
+
+	float flSpeed = vecVelocity.Length2D();
+	bool bHasInput = vecWish.LengthSqr() > 0.5f;
+
+	Vector vecDir( 0.0f, 0.0f, 0.0f );
+	if ( flSpeed > 30.0f )
+	{
+		vecDir.x = vecVelocity.x / flSpeed;
+		vecDir.y = vecVelocity.y / flSpeed;
+		if ( bHasInput && DotProduct( vecDir, vecWish ) < -0.5f )
+			return;
+	}
+	else if ( bHasInput )
+	{
+		vecDir = vecWish;
+	}
+	else
+	{
+		return;
+	}
+
+	float flNewSpeed = flSpeed + MAX( 0.0f, flSpeed - flAbhThreshold ) * flGain;
+	if ( bHasInput && flSpeed < flStartSpeed )
+		flNewSpeed = MAX( flNewSpeed, MIN( flSpeed + flStartBoost, flStartSpeed ) );
+
+	flNewSpeed = MIN( flNewSpeed, MAX( flSpeed, flMax ) );
+	vecVelocity.x = vecDir.x * flNewSpeed;
+	vecVelocity.y = vecDir.y * flNewSpeed;
+}
+
+static void EzAbhSteer( Vector &vecVelocity, const Vector &vecWish, float flTurnRate, float flFrameTime )
+{
+	float flSpeed = vecVelocity.Length2D();
+	if ( flSpeed < 30.0f || vecWish.LengthSqr() < 0.5f )
+		return;
+
+	float flCos = ( vecVelocity.x * vecWish.x + vecVelocity.y * vecWish.y ) / flSpeed;
+	if ( flCos < -0.5f )
+		return;
+
+	float flCross = vecVelocity.x * vecWish.y - vecVelocity.y * vecWish.x;
+	float flAngle = atan2f( flCross / flSpeed, flCos );
+	float flMaxTurn = DEG2RAD( flTurnRate ) * flFrameTime;
+	flAngle = clamp( flAngle, -flMaxTurn, flMaxTurn );
+
+	float flSin = sinf( flAngle );
+	float flCosTurn = cosf( flAngle );
+	float x = vecVelocity.x;
+	float y = vecVelocity.y;
+	vecVelocity.x = x * flCosTurn - y * flSin;
+	vecVelocity.y = x * flSin + y * flCosTurn;
+}
+#endif
+
+
+
 //-----------------------------------------------------------------------------
 // Purpose: Constructs GameMovement interface
 //-----------------------------------------------------------------------------
@@ -1754,6 +1840,56 @@ void CGameMovement::AirAccelerate( Vector& wishdir, float wishspeed, float accel
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
+#if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
+void CGameMovement::EzAbhAirMove( void )
+{
+	const Vector vecStartPos = mv->GetAbsOrigin();
+	const Vector vecStartVel = mv->m_vecVelocity;
+
+	TryPlayerMove();
+
+	if ( mv->m_vecVelocity.Length2D() >= vecStartVel.Length2D() * 0.9f )
+		return;
+
+	const Vector vecPlainPos = mv->GetAbsOrigin();
+	const Vector vecPlainVel = mv->m_vecVelocity;
+	const float flStep = player->m_Local.m_flStepSize + DIST_EPSILON;
+	trace_t trace;
+
+	mv->SetAbsOrigin( vecStartPos );
+	mv->m_vecVelocity = vecStartVel;
+
+	Vector vecEnd = vecStartPos;
+	vecEnd.z += flStep;
+	TracePlayerBBox( vecStartPos, vecEnd, PlayerSolidMask(), COLLISION_GROUP_PLAYER_MOVEMENT, trace );
+	if ( !trace.startsolid && !trace.allsolid )
+	{
+		const float flRaised = trace.endpos.z - vecStartPos.z;
+		mv->SetAbsOrigin( trace.endpos );
+		TryPlayerMove();
+
+		vecEnd = mv->GetAbsOrigin();
+		vecEnd.z -= flRaised;
+		TracePlayerBBox( mv->GetAbsOrigin(), vecEnd, PlayerSolidMask(), COLLISION_GROUP_PLAYER_MOVEMENT, trace );
+
+		const float flPlainDist = ( vecPlainPos - vecStartPos ).Length2DSqr();
+		const float flStepDist = ( trace.endpos - vecStartPos ).Length2DSqr();
+		const bool bLandable = trace.fraction == 1.0f || trace.plane.normal[2] >= 0.7f;
+
+		if ( !trace.startsolid && !trace.allsolid && bLandable && flStepDist > flPlainDist &&
+			mv->m_vecVelocity.Length2DSqr() > vecPlainVel.Length2DSqr() )
+		{
+			mv->SetAbsOrigin( trace.endpos );
+			mv->m_outStepHeight += MAX( 0.0f, trace.endpos.z - vecStartPos.z );
+			return;
+		}
+	}
+
+	mv->SetAbsOrigin( vecPlainPos );
+	mv->m_vecVelocity = vecPlainVel;
+}
+#endif
+
 void CGameMovement::AirMove( void )
 {
 	int			i;
@@ -1791,11 +1927,21 @@ void CGameMovement::AirMove( void )
 		wishspeed = mv->m_flMaxSpeed;
 	}
 	
+#if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
+	if ( EzAbhActive() && ( mv->m_nButtons & IN_JUMP ) )
+		EzAbhSteer( mv->m_vecVelocity, wishdir, sv_ezabh_turn.GetFloat(), gpGlobals->frametime );
+#endif
+
 	AirAccelerate( wishdir, wishspeed, sv_airaccelerate.GetFloat() );
 
 	// Add in any base velocity to the current velocity.
 	VectorAdd(mv->m_vecVelocity, player->GetBaseVelocity(), mv->m_vecVelocity );
 
+#if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
+	if ( EzAbhActive() && ( mv->m_nButtons & IN_JUMP ) && player->m_Local.m_bAllowAutoMovement )
+		EzAbhAirMove();
+	else
+#endif
 	TryPlayerMove();
 
 	// Now pull the base velocity back out.   Base velocity is set if you are on a moving object, like a conveyor (or maybe another monster?)
@@ -2408,8 +2554,13 @@ bool CGameMovement::CheckJumpButton( void )
 		return false;
 #endif
 
+#if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
+	if ( ( mv->m_nOldButtons & IN_JUMP ) && !EzAbhActive() )
+		return false;
+#else
 	if ( mv->m_nOldButtons & IN_JUMP )
 		return false;		// don't pogo stick
+#endif
 
 	// Cannot jump will in the unduck transition.
 	if ( player->m_Local.m_bDucking && (  player->GetFlags() & FL_DUCKING ) )
@@ -2470,7 +2621,12 @@ bool CGameMovement::CheckJumpButton( void )
 
 	// Add a little forward velocity based on your current forward velocity - if you are not sprinting.
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
-	if ( gpGlobals->maxClients == 1 )
+	if ( EzAbhActive() )
+	{
+		Vector vecWish = EzAbhWishDir( mv->m_vecViewAngles, mv->m_flForwardMove, mv->m_flSideMove );
+		EzAbhBoost( mv->m_vecVelocity, vecWish, sv_ezabh_gain.GetFloat(), sv_ezabh_max.GetFloat() );
+	}
+	else if ( gpGlobals->maxClients == 1 )
 	{
 		CHLMoveData *pMoveData = ( CHLMoveData* )mv;
 		Vector vecForward;
