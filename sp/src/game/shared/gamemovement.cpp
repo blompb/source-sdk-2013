@@ -619,9 +619,13 @@ void DrawDispCollPlane( CBaseTrace *pTrace )
 
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
 ConVar sv_ezabh( "sv_ezabh", "1", FCVAR_REPLICATED, "Easy ABH: hold jump to hop, builds speed in the direction of travel." );
-ConVar sv_ezabh_max( "sv_ezabh_max", "1200", FCVAR_REPLICATED, "Easy ABH top speed.", true, 320.0f, true, 3500.0f );
-ConVar sv_ezabh_gain( "sv_ezabh_gain", "1.0", FCVAR_REPLICATED, "Easy ABH acceleration per hop. 1 matches normal ABH.", true, 0.0f, true, 4.0f );
-ConVar sv_ezabh_turn( "sv_ezabh_turn", "270", FCVAR_REPLICATED, "Easy ABH air steering in degrees per second.", true, 0.0f, true, 1440.0f );
+ConVar sv_ezabh_max( "sv_ezabh_max", "2500", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH top speed.", true, 320.0f, true, 3500.0f );
+ConVar sv_ezabh_gain( "sv_ezabh_gain", "1.0", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH acceleration per hop. 1 matches normal ABH.", true, 0.0f, true, 4.0f );
+ConVar sv_ezabh_turn( "sv_ezabh_turn", "0", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH optional pull towards your view while holding forward, in degrees per second. 0 is off.", true, 0.0f, true, 1440.0f );
+ConVar sv_ezabh_smooth( "sv_ezabh_smooth", "5", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH response of the optional pull. Lower is smoother.", true, 0.5f, true, 60.0f );
+ConVar sv_ezabh_strafe( "sv_ezabh_strafe", "45", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH strafe strength. Higher carves tighter curves. Normal HL2 is 30.", true, 0.0f, true, 300.0f );
+ConVar sv_ezabh_ramp( "sv_ezabh_ramp", "400", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH highest upward speed gained from ramps.", true, 0.0f, true, 3500.0f );
+ConVar sv_ezabh_nofall( "sv_ezabh_nofall", "1", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH: no fall damage while jump is held." );
 
 static bool EzAbhActive()
 {
@@ -677,7 +681,7 @@ static void EzAbhBoost( Vector &vecVelocity, const Vector &vecWish, float flGain
 	vecVelocity.y = vecDir.y * flNewSpeed;
 }
 
-static void EzAbhSteer( Vector &vecVelocity, const Vector &vecWish, float flTurnRate, float flFrameTime )
+static void EzAbhSteer( Vector &vecVelocity, const Vector &vecWish, float flTurnRate, float flResponse, float flFrameTime )
 {
 	float flSpeed = vecVelocity.Length2D();
 	if ( flSpeed < 30.0f || vecWish.LengthSqr() < 0.5f )
@@ -690,6 +694,7 @@ static void EzAbhSteer( Vector &vecVelocity, const Vector &vecWish, float flTurn
 	float flCross = vecVelocity.x * vecWish.y - vecVelocity.y * vecWish.x;
 	float flAngle = atan2f( flCross / flSpeed, flCos );
 	float flMaxTurn = DEG2RAD( flTurnRate ) * flFrameTime;
+	flAngle *= 1.0f - expf( -flResponse * flFrameTime );
 	flAngle = clamp( flAngle, -flMaxTurn, flMaxTurn );
 
 	float flSin = sinf( flAngle );
@@ -698,6 +703,26 @@ static void EzAbhSteer( Vector &vecVelocity, const Vector &vecWish, float flTurn
 	float y = vecVelocity.y;
 	vecVelocity.x = x * flCosTurn - y * flSin;
 	vecVelocity.y = x * flSin + y * flCosTurn;
+}
+
+static void EzAbhStrafe( Vector &vecVelocity, const Vector &vecSide, float flStrength, float flMax )
+{
+	float flAdd = flStrength - ( vecVelocity.x * vecSide.x + vecVelocity.y * vecSide.y );
+	if ( flAdd <= 0.0f )
+		return;
+
+	float flOldSpeed = vecVelocity.Length2D();
+	flAdd = MIN( flAdd, flStrength );
+	vecVelocity.x += vecSide.x * flAdd;
+	vecVelocity.y += vecSide.y * flAdd;
+
+	float flNewSpeed = vecVelocity.Length2D();
+	float flLimit = MAX( flOldSpeed, flMax );
+	if ( flNewSpeed > flLimit )
+	{
+		vecVelocity.x *= flLimit / flNewSpeed;
+		vecVelocity.y *= flLimit / flNewSpeed;
+	}
 }
 #endif
 
@@ -1848,13 +1873,36 @@ void CGameMovement::EzAbhAirMove( void )
 
 	TryPlayerMove();
 
-	if ( mv->m_vecVelocity.Length2D() >= vecStartVel.Length2D() * 0.9f )
+	if ( mv->m_vecVelocity.Length2D() >= vecStartVel.Length2D() * 0.9999f )
 		return;
 
 	const Vector vecPlainPos = mv->GetAbsOrigin();
+	trace_t trace;
+
+	const float flStartSpeed = vecStartVel.Length2D();
+	const float flMoved = ( vecPlainPos - vecStartPos ).Length2D();
+	if ( flMoved >= flStartSpeed * gpGlobals->frametime * 0.45f )
+	{
+		Vector vecBelow = vecPlainPos;
+		vecBelow.z -= 2.0f;
+		TracePlayerBBox( vecPlainPos, vecBelow, PlayerSolidMask(), COLLISION_GROUP_PLAYER_MOVEMENT, trace );
+
+		const Vector vecNormal = trace.plane.normal;
+		if ( trace.fraction < 1.0f && !trace.startsolid && vecNormal.z >= 0.7f && vecNormal.z < 0.999f )
+		{
+			const float flRise = -( vecNormal.x * vecStartVel.x + vecNormal.y * vecStartVel.y ) / vecNormal.z;
+			mv->m_vecVelocity.x = vecStartVel.x;
+			mv->m_vecVelocity.y = vecStartVel.y;
+			mv->m_vecVelocity.z = MIN( flRise, sv_ezabh_ramp.GetFloat() );
+			return;
+		}
+	}
+
+	if ( mv->m_vecVelocity.Length2D() >= flStartSpeed * 0.9f )
+		return;
+
 	const Vector vecPlainVel = mv->m_vecVelocity;
 	const float flStep = player->m_Local.m_flStepSize + DIST_EPSILON;
-	trace_t trace;
 
 	mv->SetAbsOrigin( vecStartPos );
 	mv->m_vecVelocity = vecStartVel;
@@ -1929,9 +1977,17 @@ void CGameMovement::AirMove( void )
 	
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
 	if ( EzAbhActive() && ( mv->m_nButtons & IN_JUMP ) )
-		EzAbhSteer( mv->m_vecVelocity, wishdir, sv_ezabh_turn.GetFloat(), gpGlobals->frametime );
-#endif
+	{
+		if ( fmove > 0.0f && sv_ezabh_turn.GetFloat() > 0.0f )
+			EzAbhSteer( mv->m_vecVelocity, forward, sv_ezabh_turn.GetFloat(), sv_ezabh_smooth.GetFloat(), gpGlobals->frametime );
 
+		if ( smove != 0.0f )
+			EzAbhStrafe( mv->m_vecVelocity, smove > 0.0f ? right : right * -1.0f, sv_ezabh_strafe.GetFloat(), sv_ezabh_max.GetFloat() );
+		else
+			AirAccelerate( wishdir, wishspeed, sv_airaccelerate.GetFloat() );
+	}
+	else
+#endif
 	AirAccelerate( wishdir, wishspeed, sv_airaccelerate.GetFloat() );
 
 	// Add in any base velocity to the current velocity.
@@ -4068,6 +4124,15 @@ void CGameMovement::CheckFalling( void )
 		// This value lets the existing fall damage functions ensure a fatal fall.
 		player->m_Local.m_flFallVelocity += (PLAYER_FATAL_FALL_SPEED + PLAYER_LAND_ON_FLOATING_OBJECT);
 	}
+#endif
+
+#if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
+	bool bEzAbhSoftLanding = EzAbhActive() && sv_ezabh_nofall.GetBool() && ( mv->m_nButtons & IN_JUMP );
+#ifdef MAPBASE
+	bEzAbhSoftLanding = bEzAbhSoftLanding && !player->m_bInTriggerFall;
+#endif
+	if ( bEzAbhSoftLanding )
+		player->m_Local.m_flFallVelocity = MIN( player->m_Local.m_flFallVelocity, PLAYER_MAX_SAFE_FALL_SPEED * 0.5f );
 #endif
 
 	if ( !IsDead() && player->m_Local.m_flFallVelocity >= PLAYER_FALL_PUNCH_THRESHOLD )
