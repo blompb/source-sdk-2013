@@ -627,6 +627,12 @@ ConVar sv_ezabh_strafe( "sv_ezabh_strafe", "220", FCVAR_REPLICATED | FCVAR_ARCHI
 ConVar sv_ezabh_ramp( "sv_ezabh_ramp", "400", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH highest upward speed gained from ramps.", true, 0.0f, true, 3500.0f );
 ConVar sv_ezabh_nofall( "sv_ezabh_nofall", "1", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH: no fall damage while jump is held." );
 
+static const float EZABH_PROP_JUMP_MAX = 1000.0f;
+
+#ifdef GAME_DLL
+extern bool EzAbhPropUnderFeet( CBasePlayer *pPlayer );
+#endif
+
 static bool EzAbhActive()
 {
 	return sv_ezabh.GetBool() && gpGlobals->maxClients == 1;
@@ -2597,8 +2603,14 @@ bool CGameMovement::CheckJumpButton( void )
 		return false;
 	}
 
+	bool bPropJump = false;
+#if defined( GAME_DLL ) && defined( HL2_DLL )
+	if ( EzAbhActive() && player->GetGroundEntity() == NULL && mv->m_vecVelocity[2] <= 0.0f && EzAbhPropUnderFeet( player ) )
+		bPropJump = true;
+#endif
+
 	// No more effect
- 	if (player->GetGroundEntity() == NULL)
+ 	if (player->GetGroundEntity() == NULL && !bPropJump)
 	{
 		mv->m_nOldButtons |= IN_JUMP;
 		return false;		// in air, so no effect
@@ -2657,6 +2669,9 @@ bool CGameMovement::CheckJumpButton( void )
 		flMul = sqrt(2 * GetCurrentGravity() * GAMEMOVEMENT_JUMP_HEIGHT);
 	}
 
+	if ( bPropJump )
+		mv->m_vecVelocity[2] = 0.0f;
+
 	// Acclerate upward
 	// If we are ducking...
 	float startz = mv->m_vecVelocity[2];
@@ -2680,7 +2695,7 @@ bool CGameMovement::CheckJumpButton( void )
 	if ( EzAbhActive() )
 	{
 		Vector vecWish = EzAbhWishDir( mv->m_vecViewAngles, mv->m_flForwardMove, mv->m_flSideMove );
-		EzAbhBoost( mv->m_vecVelocity, vecWish, sv_ezabh_gain.GetFloat(), sv_ezabh_max.GetFloat() );
+		EzAbhBoost( mv->m_vecVelocity, vecWish, sv_ezabh_gain.GetFloat(), bPropJump ? MIN( EZABH_PROP_JUMP_MAX, sv_ezabh_max.GetFloat() ) : sv_ezabh_max.GetFloat() );
 	}
 	else if ( gpGlobals->maxClients == 1 )
 	{

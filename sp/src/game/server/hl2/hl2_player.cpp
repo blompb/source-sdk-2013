@@ -3889,8 +3889,8 @@ bool CHL2_Player::Weapon_CanSwitchTo( CBaseCombatWeapon *pWeapon )
 
 void CHL2_Player::PickupObject( CBaseEntity *pObject, bool bLimitMassAndSize )
 {
-	// can't pick up what you're standing on
-	if ( GetGroundEntity() == pObject )
+	extern ConVar sv_ezabh_propclimb;
+	if ( GetGroundEntity() == pObject && !sv_ezabh_propclimb.GetBool() )
 		return;
 	
 	if ( bLimitMassAndSize == true )

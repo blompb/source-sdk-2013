@@ -45,6 +45,10 @@
 #endif
 // NVNT haptic utils
 #include "haptics/haptic_utils.h"
+#include "physics_npc_solver.h"
+#include "ai_navigator.h"
+#include "ai_route.h"
+#include "collisionutils.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -446,6 +450,64 @@ static void ComputePlayerMatrix( CBasePlayer *pPlayer, matrix3x4_t &out )
 }
 
 
+ConVar sv_ezabh_propclimb( "sv_ezabh_propclimb", "1", FCVAR_ARCHIVE, "Easy ABH: hold a prop, look down and hold jump to climb on it." );
+ConVar sv_ezabh_npcskip( "sv_ezabh_npcskip", "1", FCVAR_ARCHIVE, "Easy ABH: touch a walking friendly NPC on the head with a held prop to send them to where they are going." );
+
+static const float EZABH_CLIMB_PITCH = 45.0f;
+static const float EZABH_HEAD_REACH = 18.0f;
+static const float EZABH_SKIP_COOLDOWN = 0.4f;
+static const int EZABH_MAX_SKIP_STEPS = 64;
+
+static bool EzAbhOverlapsPlayer( CBasePlayer *pPlayer, CBaseEntity *pEntity )
+{
+	Vector vecPlayerMins, vecPlayerMaxs, vecMins, vecMaxs;
+	pPlayer->CollisionProp()->WorldSpaceAABB( &vecPlayerMins, &vecPlayerMaxs );
+	pEntity->CollisionProp()->WorldSpaceSurroundingBounds( &vecMins, &vecMaxs );
+	return IsBoxIntersectingBox( vecPlayerMins, vecPlayerMaxs, vecMins, vecMaxs );
+}
+
+static void EzAbhTrySkipNPC( CBasePlayer *pPlayer, CBaseEntity *pProp )
+{
+	static float s_flNextSkipTime = 0.0f;
+	if ( !sv_ezabh_npcskip.GetBool() || gpGlobals->maxClients != 1 )
+		return;
+
+	if ( s_flNextSkipTime > gpGlobals->curtime && s_flNextSkipTime <= gpGlobals->curtime + EZABH_SKIP_COOLDOWN )
+		return;
+
+	CAI_BaseNPC **ppAIs = g_AI_Manager.AccessAIs();
+	for ( int i = 0; i < g_AI_Manager.NumAIs(); i++ )
+	{
+		CAI_BaseNPC *pNPC = ppAIs[i];
+		if ( !pNPC->IsAlive() || pNPC == pProp || pNPC->GetMoveParent() )
+			continue;
+
+		if ( pNPC->IRelationType( pPlayer ) == D_HT && pNPC->GetState() != NPC_STATE_SCRIPT )
+			continue;
+
+		const Vector vecHead = pNPC->EyePosition();
+		Vector vecNearest;
+		pProp->CollisionProp()->CalcNearestPoint( vecHead, &vecNearest );
+		if ( vecNearest.DistToSqr( vecHead ) > EZABH_HEAD_REACH * EZABH_HEAD_REACH )
+			continue;
+
+		CAI_Navigator *pNavigator = pNPC->GetNavigator();
+		if ( pNavigator->GetNavType() != NAV_GROUND || !pNavigator->IsGoalActive() || !pNavigator->GetPath()->GetCurWaypoint() )
+			continue;
+
+		s_flNextSkipTime = gpGlobals->curtime + EZABH_SKIP_COOLDOWN;
+		for ( int nStep = 0; nStep < EZABH_MAX_SKIP_STEPS; nStep++ )
+		{
+			const bool bLastStep = pNavigator->CurWaypointIsGoal();
+			if ( !pNavigator->TeleportAlongPath() || bLastStep || !pNPC->IsAlive() )
+				break;
+			if ( !pNavigator->IsGoalActive() || !pNavigator->GetPath()->GetCurWaypoint() )
+				break;
+		}
+		return;
+	}
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
@@ -497,6 +559,7 @@ public:
 	QAngle TransformAnglesFromPlayerSpace( const QAngle &anglesIn, CBasePlayer *pPlayer );
 
 	CBaseEntity *GetAttached() { return (CBaseEntity *)m_attachedEntity; }
+	bool IsPropClimbing( CBasePlayer *pPlayer );
 
 	IMotionEvent::simresult_e Simulate( IPhysicsMotionController *pController, IPhysicsObject *pObject, float deltaTime, Vector &linear, AngularImpulse &angular );
 	float GetSavedMass( IPhysicsObject *pObject );
@@ -504,6 +567,8 @@ public:
 	bool IsObjectAllowedOverhead( CBaseEntity *pEntity );
 
 private:
+	void UpdatePropClimb( CBasePlayer *pPlayer, bool bClimbing );
+
 	// Compute the max speed for an attached object
 	void ComputeMaxSpeed( CBaseEntity *pEntity, IPhysicsObject *pPhysics );
 
@@ -879,6 +944,14 @@ void CGrabController::DetachEntity( bool bClearVelocity )
 	CBaseEntity *pEntity = GetAttached();
 	if ( pEntity )
 	{
+		CBasePlayer *pPassThrough = m_bIgnoreRelativePitch ? ToBasePlayer( pEntity->GetOwnerEntity() ) : NULL;
+		if ( pPassThrough )
+		{
+			if ( EzAbhOverlapsPlayer( pPassThrough, pEntity ) )
+				EntityPhysics_CreateSolver( pPassThrough, pEntity, true, 0.75f );
+			pEntity->SetOwnerEntity( NULL );
+		}
+
 		// Restore the LS blocking state
 		pEntity->SetBlocksLOS( m_bCarriedEntityBlocksLOS );
 		IPhysicsObject *pList[VPHYSICS_MAX_OBJECT_LIST_COUNT];
@@ -1189,7 +1262,8 @@ void CPlayerPickupController::Use( CBaseEntity *pActivator, CBaseEntity *pCaller
 
 		// UNDONE: Use vphysics stress to decide to drop objects
 		// UNDONE: Must fix case of forcing objects into the ground you're standing on (causes stress) before that will work
-		if ( !pAttached || useType == USE_OFF || (m_pPlayer->m_nButtons & IN_ATTACK2) || m_grabController.ComputeError() > 12 )
+		const bool bClimbing = m_grabController.IsPropClimbing( m_pPlayer );
+		if ( !pAttached || useType == USE_OFF || (m_pPlayer->m_nButtons & IN_ATTACK2) || ( !bClimbing && m_grabController.ComputeError() > 12 ) )
 		{
 			Shutdown();
 			return;
@@ -2882,13 +2956,60 @@ CBaseEntity *CWeaponPhysCannon::FindObjectInCone( const Vector &vecOrigin, const
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
+bool CGrabController::IsPropClimbing( CBasePlayer *pPlayer )
+{
+	CBaseEntity *pEntity = GetAttached();
+	if ( !sv_ezabh_propclimb.GetBool() || gpGlobals->maxClients != 1 || !pEntity || !pPlayer->IsAlive() || pPlayer->IsInAVehicle() )
+		return false;
+
+	if ( !PlayerPickupControllerIsHoldingEntity( pPlayer->GetUseEntity(), pEntity ) )
+		return false;
+
+	if ( pEntity->GetOwnerEntity() && pEntity->GetOwnerEntity() != pPlayer )
+		return false;
+
+	if ( AngleNormalize( pPlayer->EyeAngles().x ) < EZABH_CLIMB_PITCH )
+		return false;
+
+	return ( pPlayer->m_nButtons & IN_JUMP ) || pPlayer->GetGroundEntity() == NULL || pPlayer->GetGroundEntity() == pEntity;
+}
+
+void CGrabController::UpdatePropClimb( CBasePlayer *pPlayer, bool bClimbing )
+{
+	CBaseEntity *pEntity = GetAttached();
+	const bool bWasPassThrough = pEntity->GetOwnerEntity() == pPlayer;
+
+	if ( bClimbing )
+	{
+		if ( !bWasPassThrough )
+			pEntity->SetOwnerEntity( pPlayer );
+		if ( pPlayer->GetGroundEntity() == pEntity )
+			pPlayer->SetGroundEntity( NULL );
+	}
+	else if ( bWasPassThrough && !EzAbhOverlapsPlayer( pPlayer, pEntity ) )
+	{
+		pEntity->SetOwnerEntity( NULL );
+	}
+
+	if ( bClimbing || bWasPassThrough )
+	{
+		m_errorTime = -1.0f;
+		m_error = 0.0f;
+	}
+}
+
 bool CGrabController::UpdateObject( CBasePlayer *pPlayer, float flError )
 {
  	CBaseEntity *pEntity = GetAttached();
-	if ( !pEntity || ComputeError() > flError || pPlayer->GetGroundEntity() == pEntity || !pEntity->VPhysicsGetObject() )
-	{
+	if ( !pEntity || !pEntity->VPhysicsGetObject() )
 		return false;
-	}
+
+	const bool bClimbing = IsPropClimbing( pPlayer );
+	if ( !bClimbing && ( ComputeError() > flError || pPlayer->GetGroundEntity() == pEntity ) )
+		return false;
+
+	UpdatePropClimb( pPlayer, bClimbing );
+	EzAbhTrySkipNPC( pPlayer, pEntity );
 
 	//Adrian: Oops, our object became motion disabled, let go!
 	IPhysicsObject *pPhys = pEntity->VPhysicsGetObject();
@@ -2999,6 +3120,13 @@ bool CGrabController::UpdateObject( CBasePlayer *pPlayer, float flError )
 	Vector offset;
 	AngleMatrix( angles, attachedToWorld );
 	VectorRotate( m_attachedPositionObjectSpace, attachedToWorld, offset );
+
+	if ( bClimbing )
+	{
+		const Vector vecTop = physcollision->CollideGetExtent( pPhys->GetCollide(), vec3_origin, angles, Vector( 0, 0, 1 ) );
+		end = pPlayer->CollisionProp()->WorldSpaceCenter();
+		end.z = playerMins.z - ( vecTop.z - offset.z ) - 1.0f;
+	}
 
 	SetTargetPosition( end - offset, angles );
 
@@ -4764,4 +4892,18 @@ float PlayerPickupGetHeldObjectMass( CBaseEntity *pPickupControllerEntity, IPhys
 		mass = grab.GetSavedMass( pHeldObject );
 	}
 	return mass;
+}
+
+bool EzAbhPropUnderFeet( CBasePlayer *pPlayer )
+{
+	CPlayerPickupController *pController = dynamic_cast<CPlayerPickupController *>( pPlayer->GetUseEntity() );
+	if ( !pController || !pController->GetGrabController().IsPropClimbing( pPlayer ) )
+		return false;
+
+	const Vector vecCenter = pController->GetGrabController().GetAttached()->WorldSpaceCenter();
+	Vector vecMins, vecMaxs;
+	pPlayer->CollisionProp()->WorldSpaceAABB( &vecMins, &vecMaxs );
+	const Vector vecFeet( ( vecMins.x + vecMaxs.x ) * 0.5f, ( vecMins.y + vecMaxs.y ) * 0.5f, vecMins.z );
+	const float flReach = 48.0f + pPlayer->GetAbsVelocity().Length2D() * 0.1f;
+	return vecCenter.z <= vecFeet.z + 12.0f && ( vecCenter - vecFeet ).Length2DSqr() <= flReach * flReach;
 }
