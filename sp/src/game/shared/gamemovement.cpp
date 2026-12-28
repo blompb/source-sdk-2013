@@ -623,7 +623,7 @@ ConVar sv_ezabh_max( "sv_ezabh_max", "2500", FCVAR_REPLICATED | FCVAR_ARCHIVE, "
 ConVar sv_ezabh_gain( "sv_ezabh_gain", "1.0", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH acceleration per hop. 1 matches normal ABH.", true, 0.0f, true, 4.0f );
 ConVar sv_ezabh_turn( "sv_ezabh_turn", "0", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH optional pull towards your view while holding forward, in degrees per second. 0 is off.", true, 0.0f, true, 1440.0f );
 ConVar sv_ezabh_smooth( "sv_ezabh_smooth", "5", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH response of the optional pull. Lower is smoother.", true, 0.5f, true, 60.0f );
-ConVar sv_ezabh_strafe( "sv_ezabh_strafe", "45", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH strafe strength. Higher carves tighter curves. Normal HL2 is 30.", true, 0.0f, true, 300.0f );
+ConVar sv_ezabh_strafe( "sv_ezabh_strafe", "220", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH strafe strength. Higher carves tighter curves. Normal HL2 is 30.", true, 0.0f, true, 300.0f );
 ConVar sv_ezabh_ramp( "sv_ezabh_ramp", "400", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH highest upward speed gained from ramps.", true, 0.0f, true, 3500.0f );
 ConVar sv_ezabh_nofall( "sv_ezabh_nofall", "1", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH: no fall damage while jump is held." );
 

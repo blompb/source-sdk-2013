@@ -2961,6 +2961,7 @@ void CHL2_Player::NotifyFriendsOfDamage( CBaseEntity *pAttackerEntity )
 //-----------------------------------------------------------------------------
 ConVar test_massive_dmg("test_massive_dmg", "30" );
 ConVar test_massive_dmg_clip("test_massive_dmg_clip", "0.5" );
+ConVar sv_ezabh_damage( "sv_ezabh_damage", "0.4", FCVAR_ARCHIVE, "Easy ABH: share of normal damage you take. 1 is normal, 0 is none.", true, 0.0f, true, 1.0f );
 int	CHL2_Player::OnTakeDamage( const CTakeDamageInfo &info )
 {
 	if ( GlobalEntity_GetState( "gordon_invulnerable" ) == GLOBAL_ON )
@@ -3022,6 +3023,10 @@ int	CHL2_Player::OnTakeDamage( const CTakeDamageInfo &info )
 	if( bAdjustForSkillLevel )
 	{
 		playerDamage.AdjustPlayerDamageTakenForSkillLevel();
+
+		const bool bInstantKill = playerDamage.GetDamage() >= 1000.0f && !( playerDamage.GetDamageType() & DMG_FALL );
+		if ( !bInstantKill )
+			playerDamage.ScaleDamage( sv_ezabh_damage.GetFloat() );
 	}
 
 	gamestats->Event_PlayerDamage( this, info );
