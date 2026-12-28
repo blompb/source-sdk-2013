@@ -619,6 +619,7 @@ void DrawDispCollPlane( CBaseTrace *pTrace )
 
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
 ConVar sv_ezabh( "sv_ezabh", "1", FCVAR_REPLICATED, "Easy ABH: hold jump to hop, builds speed in the direction of travel." );
+ConVar sv_ezabh_legit( "sv_ezabh_legit", "1", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH: 1 uses the original HL2 jump boost and air control, so you hop backwards. 0 lets you gain speed facing any way." );
 ConVar sv_ezabh_max( "sv_ezabh_max", "2500", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH top speed.", true, 320.0f, true, 3500.0f );
 ConVar sv_ezabh_gain( "sv_ezabh_gain", "1.0", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH acceleration per hop. 1 matches normal ABH.", true, 0.0f, true, 4.0f );
 ConVar sv_ezabh_turn( "sv_ezabh_turn", "0", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH optional pull towards your view while holding forward, in degrees per second. 0 is off.", true, 0.0f, true, 1440.0f );
@@ -1976,7 +1977,7 @@ void CGameMovement::AirMove( void )
 	}
 	
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
-	if ( EzAbhActive() && ( mv->m_nButtons & IN_JUMP ) )
+	if ( EzAbhActive() && !sv_ezabh_legit.GetBool() && ( mv->m_nButtons & IN_JUMP ) )
 	{
 		if ( fmove > 0.0f && sv_ezabh_turn.GetFloat() > 0.0f )
 			EzAbhSteer( mv->m_vecVelocity, forward, sv_ezabh_turn.GetFloat(), sv_ezabh_smooth.GetFloat(), gpGlobals->frametime );
@@ -2677,7 +2678,7 @@ bool CGameMovement::CheckJumpButton( void )
 
 	// Add a little forward velocity based on your current forward velocity - if you are not sprinting.
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
-	if ( EzAbhActive() )
+	if ( EzAbhActive() && !sv_ezabh_legit.GetBool() )
 	{
 		Vector vecWish = EzAbhWishDir( mv->m_vecViewAngles, mv->m_flForwardMove, mv->m_flSideMove );
 		EzAbhBoost( mv->m_vecVelocity, vecWish, sv_ezabh_gain.GetFloat(), sv_ezabh_max.GetFloat() );
@@ -2706,8 +2707,17 @@ bool CGameMovement::CheckJumpButton( void )
 		if ( mv->m_flForwardMove < 0.0f )
 			flSpeedAddition *= -1.0f;
 
+		float flEzAbhLimit = MAX( mv->m_vecVelocity.Length2D(), sv_ezabh_max.GetFloat() );
+
 		// Add it on
 		VectorAdd( (vecForward*flSpeedAddition), mv->m_vecVelocity, mv->m_vecVelocity );
+
+		float flEzAbhSpeed = mv->m_vecVelocity.Length2D();
+		if ( EzAbhActive() && flEzAbhSpeed > flEzAbhLimit )
+		{
+			mv->m_vecVelocity.x *= flEzAbhLimit / flEzAbhSpeed;
+			mv->m_vecVelocity.y *= flEzAbhLimit / flEzAbhSpeed;
+		}
 	}
 #endif
 
