@@ -625,7 +625,7 @@ ConVar sv_ezabh_turn( "sv_ezabh_turn", "0", FCVAR_REPLICATED | FCVAR_ARCHIVE, "E
 ConVar sv_ezabh_smooth( "sv_ezabh_smooth", "5", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH response of the optional pull. Lower is smoother.", true, 0.5f, true, 60.0f );
 ConVar sv_ezabh_strafe( "sv_ezabh_strafe", "220", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH strafe strength. Higher carves tighter curves. Normal HL2 is 30.", true, 0.0f, true, 300.0f );
 ConVar sv_ezabh_ramp( "sv_ezabh_ramp", "400", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH highest upward speed gained from ramps.", true, 0.0f, true, 3500.0f );
-ConVar sv_ezabh_nofall( "sv_ezabh_nofall", "1", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH: no fall damage while jump is held." );
+ConVar sv_ezabh_nofall( "sv_ezabh_nofall", "1", FCVAR_REPLICATED | FCVAR_ARCHIVE, "Easy ABH: no fall damage." );
 
 static const float EZABH_PROP_JUMP_MAX = 1000.0f;
 
@@ -4142,7 +4142,7 @@ void CGameMovement::CheckFalling( void )
 #endif
 
 #if defined( HL2_DLL ) || defined( HL2_CLIENT_DLL )
-	bool bEzAbhSoftLanding = EzAbhActive() && sv_ezabh_nofall.GetBool() && ( mv->m_nButtons & IN_JUMP );
+	bool bEzAbhSoftLanding = EzAbhActive() && sv_ezabh_nofall.GetBool();
 #ifdef MAPBASE
 	bEzAbhSoftLanding = bEzAbhSoftLanding && !player->m_bInTriggerFall;
 #endif
